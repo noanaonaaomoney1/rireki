@@ -1,4 +1,4 @@
-let token=null, ws=null;
+let token=null, ws=null, scannerStream=null, scanActive=false, pendingQr=null;
 const $=id=>document.getElementById(id);
 async function api(path,opts={}){
  const r=await fetch(path,{...opts,headers:{...(opts.headers||{}),Authorization:`Bearer ${token}`}});
@@ -34,7 +34,7 @@ async function load(){
  $("devices").replaceChildren();
  for(const d of dev.devices){
   const tr=document.createElement("tr");
-  for(const v of [d.device_id,d.name,new Date(d.created_at).toLocaleString(),d.revoked?"解除済み":"有効"]) {const td=document.createElement("td");td.textContent=v;tr.append(td);}
+  for(const v of [d.device_id,d.name,new Date(d.created_at).toLocaleString(),d.revoked?"解除済み":(d.last_seen_at && Date.now()-new Date(d.last_seen_at).getTime()<5*60*1000?"接続中":"登録済み")]) {const td=document.createElement("td");td.textContent=v;tr.append(td);}
   const td=document.createElement("td");
   if(!d.revoked){const b=document.createElement("button");b.textContent="接続解除";b.onclick=async()=>{await api(`/api/admin/devices/${encodeURIComponent(d.device_id)}/revoke`,{method:"POST"});await safeLoad();};td.append(b);}
   tr.append(td);$("devices").append(tr);
@@ -62,6 +62,58 @@ async function connectWebSocket(){
   ws.onerror=()=>$("wsState").textContent="WebSocket接続エラー。更新ボタンで再読込してください。";
  }catch{$("wsState").textContent="WebSocketチケットを取得できませんでした。";}
 }
+
+function parseQrPayload(raw){
+ const data=typeof raw==="string"?JSON.parse(raw):raw;
+ if(!data||data.v!==1||typeof data.requestId!=="string"||typeof data.secret!=="string"||typeof data.serverUrl!=="string")
+  throw new Error("QRコードの形式が正しくありません。");
+ if(data.serverUrl.replace(/\/$/,"")!==location.origin.replace(/\/$/,""))
+  throw new Error("別のサーバーのQRコードです。この管理画面のサーバーで発行したQRを読み取ってください。");
+ pendingQr=data;
+ $("qrDeviceInfo").textContent=`端末名: ${String(data.name||"Chromium device")} / 端末ID: ${data.deviceId}`;
+ $("qrApproval").classList.remove("hidden");
+ $("scanStatus").textContent="QRを読み取りました。端末情報を確認して接続を承認してください。";
+}
+async function stopScanner(){
+ scanActive=false;
+ if(scannerStream){for(const track of scannerStream.getTracks())track.stop();scannerStream=null;}
+ $("qrVideo").classList.add("hidden");
+ $("stopScanner").disabled=true;
+ $("startScanner").disabled=false;
+}
+async function scanFrame(detector){
+ if(!scanActive)return;
+ try{
+  const video=$("qrVideo");
+  if(video.readyState>=2){
+   const codes=await detector.detect(video);
+   if(codes.length){parseQrPayload(codes[0].rawValue);await stopScanner();return;}
+  }
+ }catch(e){$("scanStatus").textContent=`QR読み取りエラー: ${e.message}`;await stopScanner();return;}
+ if(scanActive)setTimeout(()=>scanFrame(detector),180);
+}
+$("startScanner").onclick=async()=>{
+ try{
+  if(!("BarcodeDetector" in window))throw new Error("このブラウザはQR読み取りに対応していません。下の手動入力を利用してください。");
+  const detector=new BarcodeDetector({formats:["qr_code"]});
+  scannerStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}},audio:false});
+  const video=$("qrVideo");video.srcObject=scannerStream;video.classList.remove("hidden");
+  await video.play();scanActive=true;$("stopScanner").disabled=false;$("startScanner").disabled=true;
+  $("scanStatus").textContent="拡張機能側のQRコードをカメラに映してください。";scanFrame(detector);
+ }catch(e){$("scanStatus").textContent=`カメラを開始できません: ${e.message}`;await stopScanner();}
+};
+$("stopScanner").onclick=stopScanner;
+$("readManualQr").onclick=()=>{try{parseQrPayload($("manualQr").value.trim());}catch(e){$("scanStatus").textContent=e.message;}};
+$("approveQr").onclick=async()=>{
+ if(!pendingQr)return;
+ try{
+  await api("/api/admin/pairing/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({requestId:pendingQr.requestId,secret:pendingQr.secret,serverUrl:pendingQr.serverUrl})});
+  $("scanStatus").textContent="接続を承認しました。拡張機能側で接続完了を確認しています。";
+  $("qrApproval").classList.add("hidden");pendingQr=null;$("manualQr").value="";await safeLoad();
+ }catch(e){$("scanStatus").textContent=`接続承認に失敗しました: ${e.message}`;}
+};
+$("cancelQr").onclick=()=>{pendingQr=null;$("qrApproval").classList.add("hidden");$("scanStatus").textContent="接続承認をキャンセルしました。";};
+
 $("loginBtn").onclick=async()=>{
  try{
   const r=await fetch("/api/admin/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:$("password").value})});
@@ -85,6 +137,5 @@ $("exportZip").onclick=async()=>{
   const url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="history-backup-aes256.zip";a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
  }catch(e){alert("ZIP書き出しに失敗しました: "+e.message);}
 };
-$("pairCode").onclick=async()=>{const d=await api("/api/admin/pair-code",{method:"POST"}).then(r=>r.json());$("code").textContent=`ペアリングコード: ${d.code}（10分間有効）`;};
 $("clearAll").onclick=async()=>{if(confirm("全履歴を削除しますか？")){await api("/api/admin/history",{method:"DELETE"});await safeLoad();}};
-$("logout").onclick=()=>{if(ws)ws.close();token=null;$("app").classList.add("hidden");$("login").classList.remove("hidden");};
+$("logout").onclick=()=>{stopScanner();if(ws)ws.close();token=null;$("app").classList.add("hidden");$("login").classList.remove("hidden");};
