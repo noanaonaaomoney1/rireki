@@ -6,6 +6,7 @@ import http from "node:http";
 import {WebSocketServer} from "ws";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
+import QRCode from "qrcode";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 
@@ -16,7 +17,7 @@ const OWNER_PASSWORD=process.env.OWNER_PASSWORD;
 const MASTER_KEY=process.env.MASTER_KEY;
 const SESSION_SECRET=process.env.SESSION_SECRET;
 const DEVICE_COOKIE="phb_device";
-const DEVICE_COOKIE_MAX_AGE=30*24*60*60;
+const DEVICE_COOKIE_MAX_AGE=180*24*60*60;
 if(!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
 if(!OWNER_PASSWORD||OWNER_PASSWORD.length<12) throw new Error("OWNER_PASSWORD must be at least 12 characters");
 if(!SESSION_SECRET||Buffer.byteLength(SESSION_SECRET)<32) throw new Error("SESSION_SECRET must be at least 32 bytes");
@@ -67,7 +68,14 @@ app.use(express.static(path.join(__dirname,"../public")));
 
 await pool.query(`
 CREATE TABLE IF NOT EXISTS admin_users(id SERIAL PRIMARY KEY, password_hash TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS devices(device_id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW(), revoked BOOLEAN DEFAULT FALSE);
+CREATE TABLE IF NOT EXISTS devices(device_id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW(), last_seen_at TIMESTAMPTZ, revoked BOOLEAN DEFAULT FALSE);
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS pairing_requests(
+ request_id UUID PRIMARY KEY, secret_hash TEXT NOT NULL, device_id TEXT NOT NULL,
+ name TEXT NOT NULL, server_url TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL,
+ approved_at TIMESTAMPTZ, consumed_at TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_pairing_requests_expiry ON pairing_requests(expires_at);
 CREATE TABLE IF NOT EXISTS pair_codes(code_hash TEXT PRIMARY KEY, expires_at TIMESTAMPTZ NOT NULL);
 CREATE TABLE IF NOT EXISTS records(record_id UUID PRIMARY KEY, device_id TEXT NOT NULL, encrypted BYTEA NOT NULL, iv BYTEA NOT NULL, visited_at TIMESTAMPTZ NOT NULL, received_at TIMESTAMPTZ DEFAULT NOW());
 CREATE TABLE IF NOT EXISTS audit_logs(id BIGSERIAL PRIMARY KEY, action TEXT NOT NULL, detail JSONB NOT NULL DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT NOW());
@@ -124,9 +132,11 @@ async function device(req,res,next){
   const token=cookies(req)[DEVICE_COOKIE]||"";
   if(!token)return res.status(401).json({error:"device_cookie_required"});
   const hash=crypto.createHash("sha256").update(token).digest("hex");
-  const q=await pool.query("SELECT device_id FROM devices WHERE token_hash=$1 AND revoked=false AND created_at>NOW()-INTERVAL '30 days'",[hash]);
+  const q=await pool.query("SELECT device_id FROM devices WHERE token_hash=$1 AND revoked=false",[hash]);
   if(!q.rowCount)return res.status(401).json({error:"invalid_device_cookie"});
-  req.deviceId=q.rows[0].device_id;next();
+  req.deviceId=q.rows[0].device_id;
+  await pool.query("UPDATE devices SET last_seen_at=NOW() WHERE device_id=$1",[req.deviceId]);
+  next();
  }catch(e){next(e);}
 }
 function encryptRecord(record){
@@ -222,6 +232,84 @@ app.post("/api/admin/pair-code",admin,async(_req,res)=>{
  await pool.query("INSERT INTO pair_codes(code_hash,expires_at) VALUES($1,NOW()+INTERVAL '10 minutes')",[hash]);
  res.json({code,expiresInMinutes:10});
 });
+
+// QR pairing uses a short-lived, single-use secret. The extension displays the
+// QR; the authenticated admin dashboard scans and approves it. The extension
+// then completes pairing itself so the HttpOnly device cookie is set in the
+// browser profile that owns the extension.
+app.post("/api/device/pairing/request",requireExtensionOrigin,async(req,res)=>{
+ try{
+  const {deviceId,deviceName}=req.body||{};
+  if(typeof deviceId!=="string"||deviceId.length<8||deviceId.length>100)
+   return res.status(400).json({error:"invalid_device_id"});
+  const requestId=crypto.randomUUID();
+  const secret=crypto.randomBytes(32).toString("base64url");
+  const secretHash=crypto.createHash("sha256").update(secret).digest("hex");
+  const serverUrl=`${req.protocol}://${req.get("host")}`;
+  const name=String(deviceName||"Chromium device").slice(0,120);
+  await pool.query("DELETE FROM pairing_requests WHERE expires_at<NOW() OR consumed_at IS NOT NULL");
+  await pool.query(`INSERT INTO pairing_requests(request_id,secret_hash,device_id,name,server_url,expires_at)
+   VALUES($1,$2,$3,$4,$5,NOW()+INTERVAL '5 minutes')`,[requestId,secretHash,deviceId,name,serverUrl]);
+  const payload=JSON.stringify({v:1,serverUrl,requestId,secret,deviceId,name});
+  const qrDataUrl=await QRCode.toDataURL(payload,{errorCorrectionLevel:"M",margin:2,width:280});
+  res.json({requestId,secret,serverUrl,qrDataUrl,expiresInSeconds:300,expiresAt:new Date(Date.now()+300000).toISOString()});
+ }catch(e){console.error("QR request failed",e);res.status(500).json({error:"pairing_request_failed"});}
+});
+
+app.post("/api/admin/pairing/approve",admin,async(req,res)=>{
+ const {requestId,secret,serverUrl}=req.body||{};
+ if(typeof requestId!=="string"||typeof secret!=="string"||typeof serverUrl!=="string")
+  return res.status(400).json({error:"invalid_qr_payload"});
+ const expectedServerUrl=`${req.protocol}://${req.get("host")}`;
+ if(serverUrl.replace(/\/$/,"")!==expectedServerUrl.replace(/\/$/,""))
+  return res.status(400).json({error:"qr_server_mismatch"});
+ const secretHash=crypto.createHash("sha256").update(secret).digest("hex");
+ const q=await pool.query(`UPDATE pairing_requests SET approved_at=COALESCE(approved_at,NOW())
+  WHERE request_id=$1 AND secret_hash=$2 AND expires_at>NOW() AND consumed_at IS NULL
+  RETURNING device_id,name`,[requestId,secretHash]);
+ if(!q.rowCount)return res.status(401).json({error:"qr_invalid_or_expired"});
+ await pool.query("INSERT INTO audit_logs(action,detail) VALUES('qr_pairing_approved',$1)",[JSON.stringify({requestId,deviceId:q.rows[0].device_id})]);
+ res.json({ok:true,deviceId:q.rows[0].device_id,name:q.rows[0].name});
+});
+
+app.post("/api/device/pairing/status",requireExtensionOrigin,async(req,res)=>{
+ const {requestId,secret}=req.body||{};
+ if(typeof requestId!=="string"||typeof secret!=="string")return res.status(400).json({error:"invalid_request"});
+ const secretHash=crypto.createHash("sha256").update(secret).digest("hex");
+ const q=await pool.query(`SELECT approved_at,expires_at,consumed_at FROM pairing_requests
+  WHERE request_id=$1 AND secret_hash=$2`,[requestId,secretHash]);
+ if(!q.rowCount)return res.status(404).json({error:"pairing_request_not_found"});
+ const row=q.rows[0];
+ if(row.consumed_at)return res.status(410).json({error:"pairing_request_consumed"});
+ if(new Date(row.expires_at).getTime()<Date.now())return res.status(410).json({error:"pairing_request_expired"});
+ res.json({approved:!!row.approved_at,expiresAt:row.expires_at});
+});
+
+app.post("/api/device/pairing/complete",requireExtensionOrigin,async(req,res)=>{
+ const {requestId,secret}=req.body||{};
+ if(typeof requestId!=="string"||typeof secret!=="string")return res.status(400).json({error:"invalid_request"});
+ const secretHash=crypto.createHash("sha256").update(secret).digest("hex");
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const q=await client.query(`SELECT device_id,name,approved_at,expires_at,consumed_at FROM pairing_requests
+   WHERE request_id=$1 AND secret_hash=$2 FOR UPDATE`,[requestId,secretHash]);
+  if(!q.rowCount||!q.rows[0].approved_at||q.rows[0].consumed_at||new Date(q.rows[0].expires_at).getTime()<Date.now()){
+   await client.query("ROLLBACK");return res.status(401).json({error:"pairing_not_approved_or_expired"});
+  }
+  const row=q.rows[0],token=crypto.randomBytes(32).toString("base64url");
+  const tokenHash=crypto.createHash("sha256").update(token).digest("hex");
+  await client.query("UPDATE pairing_requests SET consumed_at=NOW() WHERE request_id=$1",[requestId]);
+  await client.query(`INSERT INTO devices(device_id,name,token_hash,last_seen_at,revoked) VALUES($1,$2,$3,NOW(),false)
+   ON CONFLICT(device_id) DO UPDATE SET name=EXCLUDED.name,token_hash=EXCLUDED.token_hash,
+   created_at=NOW(),last_seen_at=NOW(),revoked=false`,[row.device_id,row.name,tokenHash]);
+  await client.query("INSERT INTO audit_logs(action,detail) VALUES('qr_device_paired',$1)",[JSON.stringify({requestId,deviceId:row.device_id})]);
+  await client.query("COMMIT");
+  setDeviceCookie(res,token);
+  res.json({ok:true,deviceId:row.device_id,connected:true});
+ }catch(e){await client.query("ROLLBACK");throw e;}
+ finally{client.release();}
+});
 app.post("/api/device/pair",requireExtensionOrigin,async(req,res)=>{
  const {code,deviceId,deviceName}=req.body||{};
  if(typeof code!=="string"||typeof deviceId!=="string"||deviceId.length>100)return res.status(400).json({error:"invalid_request"});
@@ -262,7 +350,7 @@ app.get("/api/admin/summary",admin,async(_req,res)=>{
  res.json({devices:d.rows[0].count,records:r.rows[0].count});
 });
 app.get("/api/admin/devices",admin,async(_req,res)=>{
- const q=await pool.query("SELECT device_id,name,created_at,revoked FROM devices ORDER BY created_at DESC");
+ const q=await pool.query("SELECT device_id,name,created_at,last_seen_at,revoked FROM devices ORDER BY created_at DESC");
  res.json({devices:q.rows});
 });
 app.post("/api/admin/devices/:id/revoke",admin,async(req,res)=>{
