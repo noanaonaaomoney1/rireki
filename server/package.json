@@ -1,6 +1,6 @@
 {
   "name": "personal-history-backup",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,6 +15,7 @@
     "bcryptjs": "^2.4.3",
     "ws": "^8.18.0",
     "helmet": "^8.0.0",
-    "express-rate-limit": "^7.5.0"
+    "express-rate-limit": "^7.5.0",
+    "qrcode": "^1.5.4"
   }
 }
