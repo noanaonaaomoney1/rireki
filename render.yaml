@@ -1,0 +1,36 @@
+# Render Blueprint: creates the web service and PostgreSQL database together.
+# Keep this file at the Git repository root.
+services:
+  - type: web
+    name: personal-history-backup
+    runtime: node
+    region: singapore
+    plan: 0.5c-512mb
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: personal-history-db
+          property: connectionString
+      - key: OWNER_PASSWORD
+        sync: false
+      - key: MASTER_KEY
+        generateValue: true
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: EXTENSION_ORIGINS
+        sync: false
+
+databases:
+  - name: personal-history-db
+    databaseName: personal_history_backup
+    user: history_backup_user
+    region: singapore
+    plan: 0.1c-256mb
+    diskSizeGB: 15
+    ipAllowList: []
