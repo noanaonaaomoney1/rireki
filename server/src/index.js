@@ -64,7 +64,9 @@ app.use((req,res,next)=>{
 });
 app.use(express.json({limit:"512kb"}));
 app.use(rateLimit({windowMs:60_000,limit:120,standardHeaders:true,legacyHeaders:false}));
-app.use(express.static(path.join(__dirname,"../public")));
+app.use(express.static(path.join(__dirname,"../public"),{setHeaders(res,filePath){
+ if(/\.(?:html|js)$/i.test(filePath))res.setHeader("Cache-Control","no-store, no-cache, must-revalidate, proxy-revalidate");
+}}));
 
 await pool.query(`
 CREATE TABLE IF NOT EXISTS admin_users(id SERIAL PRIMARY KEY, password_hash TEXT NOT NULL);
