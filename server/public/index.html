@@ -1,0 +1,29 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Personal History Backup Admin</title>
+<style>
+body{font:15px system-ui;max-width:1100px;margin:28px auto;padding:0 18px;color:#222}
+.card{border:1px solid #ddd;border-radius:10px;padding:16px;margin:14px 0}
+input{padding:10px;min-width:180px;max-width:100%;box-sizing:border-box}button{padding:8px 12px;margin:4px}
+table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid #ddd;padding:8px;text-align:left;overflow-wrap:anywhere}
+.hidden{display:none}.muted{color:#666}.stats{display:flex;gap:20px;flex-wrap:wrap}.stat{background:#f3f4f6;padding:14px;border-radius:8px}
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:end}.filters label{display:grid;gap:4px}
+</style>
+<h1>Personal History Backup</h1>
+<section id="login" class="card"><h2>管理者ログイン</h2><input id="password" type="password" placeholder="管理者パスワード"><button id="loginBtn">ログイン</button><p id="loginMsg"></p></section>
+<main id="app" class="hidden">
+<div class="card"><h2>ダッシュボード</h2><div class="stats"><div class="stat">端末数 <b id="devicesCount">-</b></div><div class="stat">履歴件数 <b id="recordsCount">-</b></div></div>
+<button id="refresh">更新</button><button id="export">JSONダウンロード</button><button id="exportZip">パスワード付きAES-256 ZIP</button><button id="pairCode">端末ペアリングコード発行</button><button id="logout">ログアウト</button><p id="code"></p><p id="wsState" class="muted">リアルタイム接続中…</p>
+</div>
+<div class="card"><h2>登録端末</h2><table><thead><tr><th>端末ID</th><th>名前</th><th>登録日時</th><th>状態</th><th>操作</th></tr></thead><tbody id="devices"></tbody></table></div>
+<div class="card"><h2>履歴</h2>
+<div class="filters">
+<label>開始日<input type="date" id="fromDate"></label>
+<label>終了日<input type="date" id="toDate"></label>
+<label>キーワード<input type="search" id="keyword" placeholder="タイトル・URL・端末"></label>
+<button id="search">検索</button><button id="resetSearch">条件クリア</button>
+</div>
+<p id="historyStatus" class="muted">直近の履歴を表示します。</p>
+<button id="clearAll">全履歴削除</button>
+<table><thead><tr><th>日時</th><th>端末</th><th>タイトル</th><th>URL</th><th>操作</th></tr></thead><tbody id="history"></tbody></table></div>
+</main>
+<script src="zip-aes.js"></script><script src="admin.js"></script></html>
