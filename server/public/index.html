@@ -7,12 +7,20 @@ input{padding:10px;min-width:180px;max-width:100%;box-sizing:border-box}button{p
 table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid #ddd;padding:8px;text-align:left;overflow-wrap:anywhere}
 .hidden{display:none}.muted{color:#666}.stats{display:flex;gap:20px;flex-wrap:wrap}.stat{background:#f3f4f6;padding:14px;border-radius:8px}
 .filters{display:flex;gap:8px;flex-wrap:wrap;align-items:end}.filters label{display:grid;gap:4px}
+video{width:100%;max-width:520px;background:#111;border-radius:8px}textarea{width:100%;min-height:72px;box-sizing:border-box;padding:8px}
 </style>
 <h1>Personal History Backup</h1>
 <section id="login" class="card"><h2>管理者ログイン</h2><input id="password" type="password" placeholder="管理者パスワード"><button id="loginBtn">ログイン</button><p id="loginMsg"></p></section>
 <main id="app" class="hidden">
 <div class="card"><h2>ダッシュボード</h2><div class="stats"><div class="stat">端末数 <b id="devicesCount">-</b></div><div class="stat">履歴件数 <b id="recordsCount">-</b></div></div>
-<button id="refresh">更新</button><button id="export">JSONダウンロード</button><button id="exportZip">パスワード付きAES-256 ZIP</button><button id="pairCode">端末ペアリングコード発行</button><button id="logout">ログアウト</button><p id="code"></p><p id="wsState" class="muted">リアルタイム接続中…</p>
+<button id="refresh">更新</button><button id="export">JSONダウンロード</button><button id="exportZip">パスワード付きAES-256 ZIP</button><button id="logout">ログアウト</button><p id="wsState" class="muted">リアルタイム接続中…</p>
+</div>
+<div class="card"><h2>QRコードで端末を接続</h2>
+<p class="muted">拡張機能の設定画面に表示された5分間有効のQRコードを読み取ります。読み取り後、端末情報を確認して接続を承認してください。</p>
+<button id="startScanner">カメラを起動</button><button id="stopScanner" disabled>カメラ停止</button>
+<p id="scanStatus" class="muted">QRコード待機中</p><video id="qrVideo" playsinline muted class="hidden"></video>
+<div id="qrApproval" class="hidden"><p id="qrDeviceInfo"></p><button id="approveQr">この端末を接続</button><button id="cancelQr">キャンセル</button></div>
+<details><summary>カメラが使えない場合</summary><p class="muted">QRの内容を貼り付けて接続承認できます。</p><textarea id="manualQr" placeholder="QRコードの内容"></textarea><button id="readManualQr">内容を確認</button></details>
 </div>
 <div class="card"><h2>登録端末</h2><table><thead><tr><th>端末ID</th><th>名前</th><th>登録日時</th><th>状態</th><th>操作</th></tr></thead><tbody id="devices"></tbody></table></div>
 <div class="card"><h2>履歴</h2>
