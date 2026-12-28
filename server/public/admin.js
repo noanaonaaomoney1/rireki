@@ -1,5 +1,13 @@
 let token=null, ws=null, scannerStream=null, scanActive=false, pendingQr=null;
 const $=id=>document.getElementById(id);
+// Bind UI events only when the matching control exists. This keeps an older,
+// cached admin page from aborting the entire script when QR controls are absent.
+function bind(id,event,handler){
+ const el=$(id);
+ if(!el){console.warn(`[PHB] #${id} が index.html にありません。画面ファイルを更新してください。`);return false;}
+ el.addEventListener(event,handler);
+ return true;
+}
 async function api(path,opts={}){
  const r=await fetch(path,{...opts,headers:{...(opts.headers||{}),Authorization:`Bearer ${token}`}});
  if(!r.ok)throw new Error((await r.json().catch(()=>({}))).error||r.statusText);
@@ -77,22 +85,23 @@ function parseQrPayload(raw){
 async function stopScanner(){
  scanActive=false;
  if(scannerStream){for(const track of scannerStream.getTracks())track.stop();scannerStream=null;}
- $("qrVideo").classList.add("hidden");
- $("stopScanner").disabled=true;
- $("startScanner").disabled=false;
+ $("qrVideo")?.classList.add("hidden");
+ if($("stopScanner"))$("stopScanner").disabled=true;
+ if($("startScanner"))$("startScanner").disabled=false;
 }
 async function scanFrame(detector){
  if(!scanActive)return;
  try{
   const video=$("qrVideo");
+  if(!video)throw new Error("QR読み取り用の video 要素がありません。管理画面を更新してください。");
   if(video.readyState>=2){
    const codes=await detector.detect(video);
    if(codes.length){parseQrPayload(codes[0].rawValue);await stopScanner();return;}
   }
- }catch(e){$("scanStatus").textContent=`QR読み取りエラー: ${e.message}`;await stopScanner();return;}
+ }catch(e){if($("scanStatus"))$("scanStatus").textContent=`QR読み取りエラー: ${e.message}`;await stopScanner();return;}
  if(scanActive)setTimeout(()=>scanFrame(detector),180);
 }
-$("startScanner").onclick=async()=>{
+bind("startScanner","click",async()=>{
  try{
   if(!("BarcodeDetector" in window))throw new Error("このブラウザはQR読み取りに対応していません。下の手動入力を利用してください。");
   const detector=new BarcodeDetector({formats:["qr_code"]});
@@ -100,33 +109,33 @@ $("startScanner").onclick=async()=>{
   const video=$("qrVideo");video.srcObject=scannerStream;video.classList.remove("hidden");
   await video.play();scanActive=true;$("stopScanner").disabled=false;$("startScanner").disabled=true;
   $("scanStatus").textContent="拡張機能側のQRコードをカメラに映してください。";scanFrame(detector);
- }catch(e){$("scanStatus").textContent=`カメラを開始できません: ${e.message}`;await stopScanner();}
-};
-$("stopScanner").onclick=stopScanner;
-$("readManualQr").onclick=()=>{try{parseQrPayload($("manualQr").value.trim());}catch(e){$("scanStatus").textContent=e.message;}};
-$("approveQr").onclick=async()=>{
+ }catch(e){if($("scanStatus"))$("scanStatus").textContent=`カメラを開始できません: ${e.message}`;await stopScanner();}
+});
+bind("stopScanner","click",stopScanner);
+bind("readManualQr","click",()=>{try{parseQrPayload($("manualQr").value.trim());}catch(e){$("scanStatus").textContent=e.message;}});
+bind("approveQr","click",async()=>{
  if(!pendingQr)return;
  try{
   await api("/api/admin/pairing/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({requestId:pendingQr.requestId,secret:pendingQr.secret,serverUrl:pendingQr.serverUrl})});
   $("scanStatus").textContent="接続を承認しました。拡張機能側で接続完了を確認しています。";
   $("qrApproval").classList.add("hidden");pendingQr=null;$("manualQr").value="";await safeLoad();
- }catch(e){$("scanStatus").textContent=`接続承認に失敗しました: ${e.message}`;}
-};
-$("cancelQr").onclick=()=>{pendingQr=null;$("qrApproval").classList.add("hidden");$("scanStatus").textContent="接続承認をキャンセルしました。";};
+ }catch(e){if($("scanStatus"))$("scanStatus").textContent=`接続承認に失敗しました: ${e.message}`;}
+});
+bind("cancelQr","click",()=>{pendingQr=null;$("qrApproval")?.classList.add("hidden");if($("scanStatus"))$("scanStatus").textContent="接続承認をキャンセルしました。";});
 
-$("loginBtn").onclick=async()=>{
+bind("loginBtn","click",async()=>{
  try{
   const r=await fetch("/api/admin/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:$("password").value})});
   const d=await r.json();if(!r.ok)throw new Error(d.error);token=d.token;
   $("password").value="";$("login").classList.add("hidden");$("app").classList.remove("hidden");await safeLoad();await connectWebSocket();
- }catch(e){$("loginMsg").textContent="ログインできませんでした。";}
-};
-$("refresh").onclick=()=>safeLoad();
-$("search").onclick=()=>safeLoad();
-$("keyword").addEventListener("keydown",e=>{if(e.key==="Enter")safeLoad();});
-$("resetSearch").onclick=()=>{$("fromDate").value="";$("toDate").value="";$("keyword").value="";safeLoad();};
-$("export").onclick=async()=>{const r=await api("/api/admin/export");const b=await r.blob();const a=document.createElement("a");const url=URL.createObjectURL(b);a.href=url;a.download="history-backup.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);};
-$("exportZip").onclick=async()=>{
+ }catch(e){if($("loginMsg"))$("loginMsg").textContent="ログインできませんでした。";}
+});
+bind("refresh","click",()=>safeLoad());
+bind("search","click",()=>safeLoad());
+bind("keyword","keydown",e=>{if(e.key==="Enter")safeLoad();});
+bind("resetSearch","click",()=>{$("fromDate").value="";$("toDate").value="";$("keyword").value="";safeLoad();});
+bind("export","click",async()=>{const r=await api("/api/admin/export");const b=await r.blob();const a=document.createElement("a");const url=URL.createObjectURL(b);a.href=url;a.download="history-backup.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);});
+bind("exportZip","click",async()=>{
  try{
   const p=prompt("ZIP暗号化パスワードを入力してください（12文字以上）。");if(p===null)return;
   if(p.length<12)throw new Error("12文字以上にしてください。");
@@ -136,6 +145,6 @@ $("exportZip").onclick=async()=>{
   const blob=await createWinZipAes256(JSON.stringify(data,null,2),p,"history-backup.json");
   const url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="history-backup-aes256.zip";a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
  }catch(e){alert("ZIP書き出しに失敗しました: "+e.message);}
-};
-$("clearAll").onclick=async()=>{if(confirm("全履歴を削除しますか？")){await api("/api/admin/history",{method:"DELETE"});await safeLoad();}};
-$("logout").onclick=()=>{stopScanner();if(ws)ws.close();token=null;$("app").classList.add("hidden");$("login").classList.remove("hidden");};
+});
+bind("clearAll","click",async()=>{if(confirm("全履歴を削除しますか？")){await api("/api/admin/history",{method:"DELETE"});await safeLoad();}});
+bind("logout","click",()=>{stopScanner();if(ws)ws.close();token=null;$("app")?.classList.add("hidden");$("login")?.classList.remove("hidden");});
